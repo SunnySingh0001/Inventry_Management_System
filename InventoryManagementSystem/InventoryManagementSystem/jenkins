@@ -1,0 +1,138 @@
+@Library('Shared') _
+pipeline {
+    agent { label 'Node' }
+
+    tools {
+        maven 'maven3'
+        nodejs 'node16'
+    }
+
+    environment {
+        SONAR_HOME = tool "Sonar"
+        DOCKER_HUB = "sunnysingh0001"
+    }
+
+    parameters {
+        string(name: 'FRONTEND_DOCKER_TAG', defaultValue: 'latest', description: 'Frontend Docker Tag')
+        string(name: 'BACKEND_DOCKER_TAG', defaultValue: 'latest', description: 'Backend Docker Tag')
+    }
+
+    stages {
+
+        stage("Validate Parameters") {
+            steps {
+                script {
+                    if (params.FRONTEND_DOCKER_TAG == '' || params.BACKEND_DOCKER_TAG == '') {
+                        error("Docker tags required")
+                    }
+                }
+            }
+        }
+
+        stage("Workspace Cleanup") {
+            steps { cleanWs() }
+        }
+
+        stage("Code Checkout") {
+            steps {
+                script {
+                    code_checkout("https://github.com/SunnySingh0001/Inventry_Management_System.git","main")
+                }
+            }
+        }
+
+        stage("Trivy Scan") {
+            steps { script { trivy_scan() } }
+        }
+
+        stage("OWASP Dependency Check") {
+            steps { script { owasp_dependency() } }
+        }
+
+        stage("SonarQube Analysis") {
+            steps {
+                script {
+                    sonarqube_analysis("Sonar","inventory-backend","Inventory Backend")
+                }
+            }
+        }
+
+        stage("Quality Gate") {
+            steps { script { sonarqube_code_quality() } }
+        }
+
+        stage('Exporting environment variables') {
+            parallel{
+                stage("Backend env setup"){
+                    steps {
+                        script{
+                            dir("Automations"){
+                                sh "bash updatebackendnew.sh"
+                            }
+                        }
+                    }
+                }
+
+                stage("Frontend env setup"){
+                    steps {
+                        script{
+                            dir("Automations"){
+                                sh "bash updatefrontendnew.sh"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 🔥 BUILD
+        stage("Build Backend + Frontend") {
+            steps {
+                script {
+                    dir('backend') {
+                        sh 'mvn clean install -DskipTests'
+                    }
+                    dir('frontend') {
+                        sh 'npm install'
+                        sh 'npm run build'
+                    }
+                }
+            }
+        }
+
+        // 🐳 Docker Build
+        stage("Docker Build") {
+            steps {
+                script {
+                    dir('backend') {
+                        docker_build("inventory-backend","${params.BACKEND_DOCKER_TAG}", DOCKER_HUB)
+                    }
+                    dir('frontend') {
+                        docker_build("inventory-frontend","${params.FRONTEND_DOCKER_TAG}", DOCKER_HUB)
+                    }
+                }
+            }
+        }
+
+        // 🚀 Docker Push
+        stage("Docker Push") {
+            steps {
+                script {
+                    docker_push("inventory-backend","${params.BACKEND_DOCKER_TAG}", DOCKER_HUB)
+                    docker_push("inventory-frontend","${params.FRONTEND_DOCKER_TAG}", DOCKER_HUB)
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ CI Success"
+
+            build job: "Inventory-CD", parameters: [
+                string(name: 'FRONTEND_DOCKER_TAG', value: "${params.FRONTEND_DOCKER_TAG}"),
+                string(name: 'BACKEND_DOCKER_TAG', value: "${params.BACKEND_DOCKER_TAG}")
+            ]
+        }
+    }
+}

@@ -1,0 +1,117 @@
+@Library('Shared') _
+pipeline {
+    agent { label 'Node' }
+
+    parameters {
+        string(name: 'FRONTEND_DOCKER_TAG', defaultValue: '', description: 'Frontend Docker tag')
+        string(name: 'BACKEND_DOCKER_TAG', defaultValue: '', description: 'Backend Docker tag')
+    }
+
+    environment {
+        REPO_URL = "https://github.com/SunnySingh0001/Inventry_Management_System.git"
+        BRANCH = "main"
+    }
+
+    stages {
+
+        stage("🧹 Workspace Cleanup") {
+            steps {
+                cleanWs()
+            }
+        }
+
+        stage("📥 Checkout Code") {
+            steps {
+                script {
+                    code_checkout("${env.REPO_URL}", "${env.BRANCH}")
+                }
+            }
+        }
+
+        stage("✅ Validate Inputs") {
+            steps {
+                script {
+                    if (!params.FRONTEND_DOCKER_TAG || !params.BACKEND_DOCKER_TAG) {
+                        error("❌ Docker tags cannot be empty!")
+                    }
+                }
+            }
+        }
+
+        stage("🔍 Show Tags") {
+            steps {
+                echo "Frontend Tag: ${params.FRONTEND_DOCKER_TAG}"
+                echo "Backend Tag: ${params.BACKEND_DOCKER_TAG}"
+            }
+        }
+
+        stage("📝 Update Kubernetes Manifests (GitOps)") {
+            steps {
+                script {
+                    dir('kubernetes') {
+
+                        sh """
+                        echo "Updating backend image..."
+                        sed -i 's|inventory-backend-beta:.*|inventory-backend-beta:${params.BACKEND_DOCKER_TAG}|g' backend.yaml
+                        
+                        echo "Updating frontend image..."
+                        sed -i 's|inventory-frontend-beta:.*|inventory-frontend-beta:${params.FRONTEND_DOCKER_TAG}|g' frontend.yaml
+                        """
+
+                        sh "cat backend.yaml | grep image"
+                        sh "cat frontend.yaml | grep image"
+                    }
+                }
+            }
+        }
+
+        stage("🚀 Push Changes to GitHub") {
+            steps {
+                script {
+                    withCredentials([gitUsernamePassword(credentialsId: 'Github-cred', gitToolName: 'Default')]) {
+
+                        sh '''
+                        git config user.name "jenkins-bot"
+                        git config user.email "jenkins@local"
+
+                        echo "Checking changes..."
+                        if git diff --quiet; then
+                            echo "⚠️ No changes detected. Skipping commit."
+                        else
+                            git add .
+                            git commit -m "GitOps: Update FE:${FRONTEND_DOCKER_TAG} BE:${BACKEND_DOCKER_TAG}"
+                            git push origin main
+                        fi
+                        '''
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            emailext(
+                subject: "✅ SUCCESS: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                body: """
+                <h2 style="color:green;">Deployment Successful 🚀</h2>
+                <p><b>Frontend:</b> ${params.FRONTEND_DOCKER_TAG}</p>
+                <p><b>Backend:</b> ${params.BACKEND_DOCKER_TAG}</p>
+                <p><b>Build URL:</b> ${env.BUILD_URL}</p>
+                """,
+                to: "pariharsunnysingh23@gmail.com"
+            )
+        }
+
+        failure {
+            emailext(
+                subject: "❌ FAILED: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                body: """
+                <h2 style="color:red;">Build Failed ❌</h2>
+                <p><b>Check Logs:</b> ${env.BUILD_URL}</p>
+                """,
+                to: "pariharsunnysingh23@gmail.com"
+            )
+        }
+    }
+}
